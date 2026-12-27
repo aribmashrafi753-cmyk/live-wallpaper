@@ -6,17 +6,16 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap desktop rescap">
 
-  <!-- For Microsoft Store submission, replace Name, Publisher, and PublisherDisplayName
-       with the exact values assigned in Partner Center > Product identity. -->
+  <!-- Partner Center values from View product identity -->
   <Identity
-    Name="LiveWallpaper"
-    Publisher="CN=aribmashrafi753-cmyk"
+    Name="Sakai-.LivEWallPAPERV1"
+    Publisher="CN=5476E801-9FFF-4508-93EF-63291568F09A"
     Version="1.0.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Live Wallpaper</DisplayName>
-    <PublisherDisplayName>aribmashrafi753-cmyk</PublisherDisplayName>
+    <DisplayName>LivEWallPAPERV1</DisplayName>
+    <PublisherDisplayName>Sakai-</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -37,7 +36,7 @@
       Executable="live-wallpaper.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Live Wallpaper"
+        DisplayName="LivEWallPAPERV1"
         Description="Lightweight hardware-accelerated live video wallpaper engine for Windows 11."
         BackgroundColor="#0f172a"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -53,7 +52,7 @@
           <desktop:StartupTask
             TaskId="LiveWallpaperStartup"
             Enabled="false"
-            DisplayName="Live Wallpaper" />
+            DisplayName="LivEWallPAPERV1" />
         </desktop:Extension>
       </Extensions>
     </Application>
