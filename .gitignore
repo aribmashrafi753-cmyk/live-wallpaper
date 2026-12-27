@@ -1,3 +1,7 @@
 /target
 *.zip
+*.msix
+*.pfx
+*.cer
+/msix/stage
 

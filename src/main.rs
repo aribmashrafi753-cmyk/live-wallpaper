@@ -595,8 +595,8 @@ fn handle_tray_click(hwnd: HWND) {
         return;
     };
 
-    let startup_enabled = tray::is_startup_enabled();
-    let action = tray::show_tray_menu(hwnd, user_paused, startup_enabled);
+    let startup_status = tray::get_startup_status();
+    let action = tray::show_tray_menu(hwnd, user_paused, startup_status);
 
     match action {
         Some(tray::TrayAction::ChooseVideo) => {
@@ -627,12 +627,9 @@ fn handle_tray_click(hwnd: HWND) {
             }
         }
         Some(tray::TrayAction::ToggleStartup) => {
-            if let Err(err) = tray::set_startup_enabled(!startup_enabled) {
-                tray::show_error_message(
-                    hwnd,
-                    APP_TITLE,
-                    &format!("Could not update Start with Windows setting:\n{err}"),
-                );
+            let want_enabled = !startup_status.is_checked();
+            if let Err(err) = tray::set_startup_enabled(want_enabled) {
+                tray::show_error_message(hwnd, APP_TITLE, &err);
             }
         }
         Some(tray::TrayAction::Quit) => {

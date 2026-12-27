@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-};
+use windows::ApplicationModel::{StartupTask, StartupTaskState};
+use windows::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
@@ -13,13 +12,14 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IDI_APPLICATION, LoadIconW,
-    MB_ICONERROR, MB_OK, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MessageBoxW,
+    MB_ICONERROR, MB_OK, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MessageBoxW,
     PostMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, WM_APP, WM_NULL,
 };
-use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 pub const WM_APP_TRAY: u32 = WM_APP + 3;
+pub const STARTUP_TASK_ID: &str = "LiveWallpaperStartup";
 
 const TRAY_ICON_ID: u32 = 1;
 const ID_CHOOSE_VIDEO: usize = 1001;
@@ -27,15 +27,32 @@ const ID_TOGGLE_PAUSE: usize = 1002;
 const ID_TOGGLE_STARTUP: usize = 1003;
 const ID_QUIT: usize = 1004;
 
-const RUN_KEY_PATH: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const RUN_VALUE_NAME: PCWSTR = w!("LiveWallpaper");
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ChooseVideo,
     TogglePause,
     ToggleStartup,
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupStatus {
+    Unpackaged,
+    Disabled,
+    DisabledByUser,
+    Enabled,
+    DisabledByPolicy,
+    EnabledByPolicy,
+}
+
+impl StartupStatus {
+    pub fn is_checked(self) -> bool {
+        matches!(self, Self::Enabled | Self::EnabledByPolicy)
+    }
+
+    pub fn is_toggleable(self) -> bool {
+        !matches!(self, Self::Unpackaged)
+    }
 }
 
 /// System tray icon bound to the hidden control window.
@@ -100,7 +117,11 @@ impl Drop for TrayIcon {
 }
 
 /// Shows the tray context menu at the cursor position and returns the chosen action.
-pub fn show_tray_menu(hwnd: HWND, user_paused: bool, startup_enabled: bool) -> Option<TrayAction> {
+pub fn show_tray_menu(
+    hwnd: HWND,
+    user_paused: bool,
+    startup_status: StartupStatus,
+) -> Option<TrayAction> {
     // SAFETY: Creating a temporary popup menu owned by this thread.
     let menu = unsafe { CreatePopupMenu() }.ok()?;
 
@@ -109,7 +130,9 @@ pub fn show_tray_menu(hwnd: HWND, user_paused: bool, startup_enabled: bool) -> O
     } else {
         w!("Pause")
     };
-    let startup_flags = if startup_enabled {
+    let startup_flags = if !startup_status.is_toggleable() {
+        MF_STRING | MF_GRAYED
+    } else if startup_status.is_checked() {
         MF_STRING | MF_CHECKED
     } else {
         MF_STRING | MF_UNCHECKED
@@ -207,62 +230,101 @@ pub fn show_error_message(hwnd: HWND, title: &str, message: &str) {
     }
 }
 
-/// Checks whether the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LiveWallpaper` value exists.
-pub fn is_startup_enabled() -> bool {
-    let Some(hkey) = open_run_key(KEY_READ) else {
-        return false;
-    };
-    // SAFETY: Queries value existence with null output buffer on the open `hkey`.
-    let status = unsafe { RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, None) };
-    close_key(hkey);
-    status == ERROR_SUCCESS
+/// Returns true when running inside an MSIX package identity.
+pub fn is_packaged() -> bool {
+    let mut len = 0u32;
+    // SAFETY: Passing `None` queries the required buffer size; `APPMODEL_ERROR_NO_PACKAGE` means unpackaged.
+    let err = unsafe { GetCurrentPackageFullName(&mut len, None) };
+    err != APPMODEL_ERROR_NO_PACKAGE
 }
 
-/// Adds or removes the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\LiveWallpaper` entry.
-pub fn set_startup_enabled(enabled: bool) -> Result<()> {
-    let hkey = open_run_key(KEY_SET_VALUE)
-        .ok_or_else(|| Error::new(windows::Win32::Foundation::E_FAIL, "Failed to open Run key"))?;
+/// Queries the current state of the MSIX `StartupTask`.
+pub fn get_startup_status() -> StartupStatus {
+    if !is_packaged() {
+        return StartupStatus::Unpackaged;
+    }
+    run_on_mta(|| {
+        let task_id = HSTRING::from(STARTUP_TASK_ID);
+        let task = StartupTask::GetAsync(&task_id).ok()?.join().ok()?;
+        let state = task.State().ok()?;
+        Some(map_startup_state(state))
+    })
+    .unwrap_or(StartupStatus::Unpackaged)
+}
 
-    let status = if enabled {
-        let exe = std::env::current_exe().map_err(|_| {
-            Error::new(
-                windows::Win32::Foundation::E_FAIL,
-                "Failed to determine executable path",
-            )
-        })?;
-        let quoted = format!("\"{}\"", exe.to_string_lossy());
-        let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: `wide` is null-terminated UTF-16; casting to `&[u8]` preserves exact byte length.
-        let bytes =
-            unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
-        // SAFETY: `hkey` is open with `KEY_SET_VALUE` and `bytes` holds valid `REG_SZ` UTF-16 data.
-        unsafe { RegSetValueExW(hkey, RUN_VALUE_NAME, None, REG_SZ, Some(bytes)) }
-    } else {
-        // SAFETY: `hkey` is open with `KEY_SET_VALUE`.
-        unsafe { RegDeleteValueW(hkey, RUN_VALUE_NAME) }
-    };
+/// Enables or disables the MSIX `StartupTask`, returning a user-facing message on failure or policy block.
+pub fn set_startup_enabled(enabled: bool) -> std::result::Result<(), String> {
+    if !is_packaged() {
+        return Err("Start with Windows is available when installed from the MSIX package.".to_string());
+    }
 
-    close_key(hkey);
+    run_on_mta(move || {
+        let task_id = HSTRING::from(STARTUP_TASK_ID);
+        let task = StartupTask::GetAsync(&task_id)
+            .map_err(|e| format!("Could not query startup task: {e}"))?
+            .join()
+            .map_err(|e| format!("Could not load startup task: {e}"))?;
 
-    if status == ERROR_SUCCESS || (!enabled && status == ERROR_FILE_NOT_FOUND) {
-        Ok(())
-    } else {
-        Err(Error::from(status.to_hresult()))
+        if enabled {
+            let state = task
+                .RequestEnableAsync()
+                .map_err(|e| format!("Could not enable startup task: {e}"))?
+                .join()
+                .map_err(|e| format!("Could not enable startup task: {e}"))?;
+            match state {
+                StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
+                StartupTaskState::DisabledByUser => Err(
+                    "Startup is disabled in Windows Settings. Re-enable Live Wallpaper under Settings > Apps > Startup."
+                        .to_string(),
+                ),
+                StartupTaskState::DisabledByPolicy => {
+                    Err("Startup is disabled by system policy.".to_string())
+                }
+                _ => Err("Could not enable startup task.".to_string()),
+            }
+        } else {
+            let state = task
+                .State()
+                .map_err(|e| format!("Could not query startup task state: {e}"))?;
+            if state == StartupTaskState::EnabledByPolicy {
+                return Err("Startup is required by system policy and cannot be disabled.".to_string());
+            }
+            task.Disable()
+                .map_err(|e| format!("Could not disable startup task: {e}"))
+        }
+    })
+}
+
+fn map_startup_state(state: StartupTaskState) -> StartupStatus {
+    match state {
+        StartupTaskState::Disabled => StartupStatus::Disabled,
+        StartupTaskState::DisabledByUser => StartupStatus::DisabledByUser,
+        StartupTaskState::Enabled => StartupStatus::Enabled,
+        StartupTaskState::DisabledByPolicy => StartupStatus::DisabledByPolicy,
+        StartupTaskState::EnabledByPolicy => StartupStatus::EnabledByPolicy,
+        _ => StartupStatus::Disabled,
     }
 }
 
-fn open_run_key(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Option<HKEY> {
-    let mut hkey = HKEY::default();
-    // SAFETY: `RUN_KEY_PATH` is a static null-terminated UTF-16 string and `hkey` is a valid out-pointer.
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, None, access, &mut hkey) };
-    (status == ERROR_SUCCESS).then_some(hkey)
-}
-
-fn close_key(hkey: HKEY) {
-    // SAFETY: `hkey` was returned by `RegOpenKeyExW`.
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
+/// Runs a WinRT `StartupTask` call on a short-lived MTA thread so blocking `.join()` cannot deadlock the UI STA.
+fn run_on_mta<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+    std::thread::spawn(move || {
+        struct MtaGuard(bool);
+        impl Drop for MtaGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    // SAFETY: Balances a successful `CoInitializeEx` on this worker thread.
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        // SAFETY: Initializes MTA COM on this dedicated worker thread.
+        let init_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let _guard = MtaGuard(init_ok);
+        f()
+    })
+    .join()
+    .expect("startup task worker thread panicked")
 }
 
 fn load_default_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
@@ -273,5 +335,34 @@ fn load_default_icon() -> windows::Win32::UI::WindowsAndMessaging::HICON {
 fn write_wide_tip(dst: &mut [u16; 128], tip: &str) {
     for (slot, ch) in dst.iter_mut().take(127).zip(tip.encode_utf16()) {
         *slot = ch;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_status_flags() {
+        assert!(!StartupStatus::Unpackaged.is_toggleable());
+        assert!(!StartupStatus::Unpackaged.is_checked());
+
+        assert!(StartupStatus::Disabled.is_toggleable());
+        assert!(!StartupStatus::Disabled.is_checked());
+
+        assert!(StartupStatus::DisabledByUser.is_toggleable());
+        assert!(!StartupStatus::DisabledByUser.is_checked());
+
+        assert!(StartupStatus::Enabled.is_toggleable());
+        assert!(StartupStatus::Enabled.is_checked());
+
+        assert!(StartupStatus::EnabledByPolicy.is_toggleable());
+        assert!(StartupStatus::EnabledByPolicy.is_checked());
+    }
+
+    #[test]
+    fn unpackaged_test_binary_reports_unpackaged() {
+        assert!(!is_packaged());
+        assert_eq!(get_startup_status(), StartupStatus::Unpackaged);
     }
 }
