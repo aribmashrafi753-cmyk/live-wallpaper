@@ -26,28 +26,51 @@ No Electron, WebView, UI framework, bundled FFmpeg, or software decoding — pla
   - One window per monitor; handles display changes (`WM_DISPLAYCHANGE`).
 - **Single instance** enforced with a named mutex; `--quit` cleanly stops the running copy.
 
+## Download
+
+Pre-built binaries are available on the [Releases page](https://github.com/aribmashrafi753-cmyk/live-wallpaper/releases/latest).
+
+1. Download the latest `.zip` release and extract it to a folder of your choice (keep the `assets` folder next to `live-wallpaper.exe`).
+2. Run `live-wallpaper.exe` — no Rust or Visual Studio installation required.
+3. Right-click the tray icon to choose a video, pause/resume, enable **Start with Windows**, or quit.
+
 ## Requirements
+
+### Running (Pre-built Release)
+
+- Windows 11 (x64; Windows 8+ for layered child windows)
+- No Rust, Visual Studio, or separate VC++ Redistributable required (statically linked CRT)
+
+### Building from Source
 
 - Windows 11 (or Windows 8+ for layered child windows)
 - Rust (MSVC toolchain) and Visual Studio Build Tools with C++ support
 
-## Build & Run
+## Usage
+
+Run with the default bundled video (`assets/test-loop.mp4`):
 
 ```powershell
-cargo build --release
-.\target\release\live-wallpaper.exe
+.\live-wallpaper.exe
 ```
 
-Pass a video path to override the default (`assets/test-loop.mp4`):
+Pass a video path to override the default:
 
 ```powershell
-.\target\release\live-wallpaper.exe "C:\path\to\video.mp4"
+.\live-wallpaper.exe "C:\path\to\video.mp4"
 ```
 
 Stop the running instance:
 
 ```powershell
-.\target\release\live-wallpaper.exe --quit
+.\live-wallpaper.exe --quit
+```
+
+## Build from Source
+
+```powershell
+cargo build --release
+.\target\release\live-wallpaper.exe
 ```
 
 ### Configuration
